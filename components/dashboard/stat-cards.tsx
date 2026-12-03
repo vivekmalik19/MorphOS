@@ -67,11 +67,20 @@ function MiniSparkline({
   );
 }
 
-export function StatCards({ metrics }: { metrics: StatMetric[] }) {
+export function StatCards({
+  metrics,
+  compactColumns = false,
+}: {
+  metrics: StatMetric[];
+  compactColumns?: boolean;
+}) {
   return (
     <section
       aria-label="Key Performance Metrics"
-      className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+      className={cn(
+        "grid grid-cols-1 gap-4 sm:grid-cols-2",
+        !compactColumns && "xl:grid-cols-4"
+      )}
     >
       {metrics.map((metric, idx) => {
         const Icon = ICON_MAP[metric.id];

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { ChevronLeft, ChevronRight, Sparkles } from "lucide-react";
+import { useAdaptiveLayout } from "@/components/providers/adaptive-layout-provider";
 import { cn } from "@/lib/utils";
 import { NAV_ITEMS, type NavItemConfig } from "./nav-config";
 
@@ -28,6 +29,7 @@ export function Sidebar({
   isMobile = false,
 }: SidebarProps) {
   const pathname = usePathname();
+  const { activeMode, modeLabel } = useAdaptiveLayout();
   const sections: NavItemConfig["section"][] = ["workspace", "operations", "system"];
 
   return (
@@ -164,25 +166,38 @@ export function Sidebar({
       <div className="shrink-0 border-t border-sidebar-border p-3">
         {collapsed && !isMobile ? (
           <div
-            title="Adaptive UI Preview Mode"
+            title={`Adaptive Canvas · ${modeLabel}`}
             className="mx-auto flex size-8 items-center justify-center rounded-lg bg-muted/70"
           >
-            <span className="size-2 rounded-full bg-emerald-500" />
+            <span
+              className={cn(
+                "size-2 rounded-full",
+                activeMode === "monitoring"
+                  ? "bg-amber-500"
+                  : activeMode === "investigation"
+                    ? "bg-destructive"
+                    : "bg-emerald-500"
+              )}
+            />
           </div>
         ) : (
           <div className="rounded-xl border border-border/70 bg-background/70 p-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-foreground">
                 Adaptive Canvas
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                 <span className="size-1.5 rounded-full bg-emerald-500" />
-                Ready
+                Active
               </span>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-              Standard executive layout active. Describe an intent above to
-              preview adaptive focus.
+            <div className="mt-1.5 text-xs font-semibold text-foreground">
+              {modeLabel}
+            </div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+              {activeMode === "default"
+                ? "Standard executive layout active. Describe an intent on Overview to adapt."
+                : "Workspace dynamically reorganized around your current objective."}
             </p>
           </div>
         )}

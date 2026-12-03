@@ -28,14 +28,41 @@ const ACTIVITY_ICON: Record<ActivityItem["type"], React.ElementType> = {
   customer: UserPlus,
 };
 
-export function RecentActivity() {
+export function RecentActivity({ focusFilter }: { focusFilter?: string }) {
+  const isIncidentFocus = focusFilter === "investigation";
+  const isMonitoringFocus = focusFilter === "monitoring";
+
+  const visibleEvents = React.useMemo(() => {
+    if (isIncidentFocus) {
+      return RECENT_ACTIVITY.filter(
+        (item) => item.type === "alert" || item.type === "transaction"
+      );
+    }
+    if (isMonitoringFocus) {
+      return RECENT_ACTIVITY.filter(
+        (item) => item.type === "alert" || item.type === "workspace"
+      );
+    }
+    return RECENT_ACTIVITY;
+  }, [isIncidentFocus, isMonitoringFocus]);
+
   return (
     <Card className="h-full">
       <CardHeader>
         <div>
-          <CardTitle>Recent Activity</CardTitle>
+          <CardTitle>
+            {isIncidentFocus
+              ? "Related Incident Events"
+              : isMonitoringFocus
+                ? "Recent Telemetry Events"
+                : "Recent Activity"}
+          </CardTitle>
           <CardDescription className="mt-1">
-            Audit stream across billing, telemetry, and workspace state
+            {isIncidentFocus
+              ? "Events correlated with today's failed payments and EU latency"
+              : isMonitoringFocus
+                ? "Infrastructure threshold changes and service events"
+                : "Audit stream across billing, telemetry, and workspace state"}
           </CardDescription>
         </div>
         <CardAction>
@@ -51,9 +78,9 @@ export function RecentActivity() {
 
       <CardContent>
         <div className="relative flex flex-col gap-4">
-          {RECENT_ACTIVITY.map((item, idx) => {
+          {visibleEvents.map((item, idx) => {
             const Icon = ACTIVITY_ICON[item.type];
-            const isLast = idx === RECENT_ACTIVITY.length - 1;
+            const isLast = idx === visibleEvents.length - 1;
 
             return (
               <div key={item.id} className="relative flex gap-3">

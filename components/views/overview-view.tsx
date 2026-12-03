@@ -2,22 +2,25 @@
 
 import * as React from "react";
 import { motion } from "framer-motion";
-import { CalendarDays, Layers } from "lucide-react";
-import { CustomerAnalytics } from "@/components/dashboard/customer-analytics";
+import { CalendarDays, Layers, RotateCcw } from "lucide-react";
+import { AdaptiveWidgetGrid } from "@/components/dashboard/adaptive-widget-grid";
 import { IntentBar } from "@/components/dashboard/intent-bar";
-import { RecentActivity } from "@/components/dashboard/recent-activity";
-import { RevenueChart } from "@/components/dashboard/revenue-chart";
-import { StatCards } from "@/components/dashboard/stat-cards";
-import { SystemHealth } from "@/components/dashboard/system-health";
-import { TransactionsTable } from "@/components/dashboard/transactions-table";
-import { RECENT_TRANSACTIONS, STAT_METRICS } from "@/data/mock-data";
+import { LayoutControls } from "@/components/dashboard/layout-controls";
+import { useAdaptiveLayout } from "@/components/providers/adaptive-layout-provider";
+import { Button } from "@/components/ui/button";
 import { useIsClient } from "@/lib/use-is-client";
+import { cn } from "@/lib/utils";
 
 export function OverviewView() {
   const isClient = useIsClient();
-  const [focusedSection, setFocusedSection] = React.useState<
-    "transactions" | "revenue" | "system" | null
-  >(null);
+  const {
+    activeMode,
+    modeLabel,
+    dashboardTitle,
+    dashboardDescription,
+    resetCount,
+    resetToDefault,
+  } = useAdaptiveLayout();
 
   const formattedDate = React.useMemo(() => {
     if (!isClient) return "";
@@ -31,12 +34,13 @@ export function OverviewView() {
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Welcome header & date */}
+      {/* Dynamic workspace heading, active mode, and layout controls */}
       <motion.div
+        key={activeMode}
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
-        className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end"
+        className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end"
       >
         <div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -44,58 +48,49 @@ export function OverviewView() {
             <span>{formattedDate || "Loading workspace date..."}</span>
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground sm:text-[26px]">
-            Welcome back, Vivek
+            {dashboardTitle}
           </h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            Monitor revenue telemetry, transaction health, and system reliability in one adaptive surface.
+            {dashboardDescription}
           </p>
         </div>
 
-        <div className="inline-flex w-fit items-center gap-2 rounded-xl border border-border/80 bg-card px-3 py-2 text-xs shadow-2xs">
-          <Layers className="size-3.5 text-muted-foreground" />
-          <span className="text-muted-foreground">Workspace mode:</span>
-          <span className="font-medium text-foreground">
-            {focusedSection === "transactions"
-              ? "Transaction Triage"
-              : focusedSection === "revenue"
-                ? "Revenue Focus"
-                : focusedSection === "system"
-                  ? "System Reliability"
-                  : "Executive Overview"}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className={cn(
+              "inline-flex h-8.5 items-center gap-2 rounded-xl border px-3 text-xs shadow-2xs transition-colors",
+              activeMode === "default"
+                ? "border-border/80 bg-card"
+                : "border-foreground/25 bg-foreground/5"
+            )}
+          >
+            <Layers className="size-3.5 text-muted-foreground" />
+            <span className="text-muted-foreground">Mode:</span>
+            <span className="font-semibold text-foreground">{modeLabel}</span>
+          </div>
+
+          <LayoutControls />
+
+          {activeMode !== "default" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetToDefault}
+              className="h-8.5 rounded-xl"
+            >
+              <RotateCcw className="size-3.5" />
+              Reset to Default
+            </Button>
+          )}
         </div>
       </motion.div>
 
       {/* Prominent MorphOS natural-language intent input */}
-      <IntentBar onFocusSection={setFocusedSection} />
+      <IntentBar key={resetCount} />
 
-      {/* Four statistic cards */}
-      <StatCards metrics={STAT_METRICS} />
-
-      {/* Revenue chart + Customer analytics */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        <div className="xl:col-span-8">
-          <RevenueChart highlighted={focusedSection === "revenue"} />
-        </div>
-        <div className="xl:col-span-4">
-          <CustomerAnalytics />
-        </div>
-      </div>
-
-      {/* Recent transactions table */}
-      <TransactionsTable
-        key={focusedSection === "transactions" ? "transactions-failed" : "transactions-all"}
-        transactions={RECENT_TRANSACTIONS}
-        compact
-        highlighted={focusedSection === "transactions"}
-        initialFilter={focusedSection === "transactions" ? "Failed" : "All"}
-      />
-
-      {/* System health + Recent activity */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <SystemHealth highlighted={focusedSection === "system"} />
-        <RecentActivity />
-      </div>
+      {/* Centralized Adaptive Layout Grid */}
+      <AdaptiveWidgetGrid />
     </div>
   );
 }

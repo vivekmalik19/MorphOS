@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { AdaptiveLayoutProvider } from "@/components/providers/adaptive-layout-provider";
 import { AppShell } from "@/components/layout/app-shell";
 
 const geistSans = Geist({
@@ -34,7 +35,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           enableSystem
           disableTransitionOnChange
         >
-          <AppShell>{children}</AppShell>
+          <AdaptiveLayoutProvider>
+            <AppShell>{children}</AppShell>
+          </AdaptiveLayoutProvider>
         </ThemeProvider>
       </body>
     </html>

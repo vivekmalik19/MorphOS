@@ -85,7 +85,7 @@ export function TransactionsTable({
       <CardHeader className="gap-3 sm:flex sm:items-start sm:justify-between">
         <div>
           <CardTitle className="flex items-center gap-2">
-            Recent Transactions
+            {statusFilter === "Failed" ? "Failed Transactions" : "Recent Transactions"}
             {failedCount > 0 && (
               <span className="rounded-md bg-destructive/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-destructive">
                 {failedCount} failed today
