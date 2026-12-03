@@ -26,6 +26,8 @@ export type WorkspaceMode =
   | "analytics"
   | "monitoring";
 
+export type IntentAnalysisSource = "gemini" | "fallback" | "preset";
+
 export interface WidgetRegistryEntry {
   id: WidgetId;
   title: string;
@@ -66,6 +68,19 @@ export interface IntentClassificationResult {
   explanation: string;
 }
 
+export interface AnalyzeIntentResponse {
+  ok: boolean;
+  source: "gemini" | "fallback";
+  classificationStatus: "matched" | "unknown";
+  model?: string;
+  fallbackReason?: string;
+  intent: string;
+  layout?: AdaptiveLayoutConfig;
+  matchedKeywords?: string[];
+  explanation?: string;
+  error?: string;
+}
+
 export interface SessionHistoryItem {
   id: string;
   intent: string;
@@ -73,4 +88,5 @@ export interface SessionHistoryItem {
   modeLabel: string;
   timestamp: string;
   reason: string;
+  source: IntentAnalysisSource;
 }

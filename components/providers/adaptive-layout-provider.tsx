@@ -10,12 +10,16 @@ import {
 import type {
   AdaptiveLayoutConfig,
   AdaptiveWidgetState,
-  IntentClassificationResult,
+  AnalyzeIntentResponse,
+  IntentAnalysisSource,
   SessionHistoryItem,
   WidgetId,
   WidgetSize,
   WorkspaceMode,
 } from "@/types/adaptive";
+
+const MAX_INTENT_LENGTH = 500;
+const CLIENT_REQUEST_TIMEOUT_MS = 35_000;
 
 interface AdaptiveLayoutState {
   activeMode: WorkspaceMode;
@@ -25,27 +29,37 @@ interface AdaptiveLayoutState {
   adaptationReason: string;
   activeIntent: string | null;
   matchedKeywords: string[];
-  classificationStatus: "idle" | "matched" | "empty" | "unknown";
+  classificationStatus: "idle" | "matched" | "empty" | "unknown" | "error";
   feedbackMessage: string | null;
+  analysisSource: IntentAnalysisSource | null;
+  aiModel: string | null;
+  fallbackNotice: string | null;
+  isAnalyzing: boolean;
   widgets: AdaptiveWidgetState[];
   sessionHistory: SessionHistoryItem[];
   resetCount: number;
 }
 
 type AdaptiveAction =
+  | { type: "SET_ANALYZING"; value: boolean }
   | {
       type: "APPLY_CONFIG";
       config: AdaptiveLayoutConfig;
       intent: string | null;
       matchedKeywords: string[];
       feedbackMessage: string | null;
+      source: IntentAnalysisSource;
+      model?: string | null;
+      fallbackNotice?: string | null;
       recordHistory?: boolean;
     }
   | {
       type: "SET_INTENT_FEEDBACK";
-      status: "empty" | "unknown";
+      status: "empty" | "unknown" | "error";
       intent: string | null;
       message: string;
+      source?: IntentAnalysisSource | null;
+      fallbackNotice?: string | null;
     }
   | { type: "SET_WIDGET_VISIBILITY"; id: WidgetId; visible: boolean }
   | { type: "SET_WIDGET_SIZE"; id: WidgetId; size: WidgetSize }
@@ -64,6 +78,10 @@ function createInitialState(): AdaptiveLayoutState {
     matchedKeywords: [],
     classificationStatus: "idle",
     feedbackMessage: null,
+    analysisSource: null,
+    aiModel: null,
+    fallbackNotice: null,
+    isAnalyzing: false,
     widgets: defaultLayout.widgets,
     sessionHistory: [],
     resetCount: 0,
@@ -87,6 +105,12 @@ function adaptiveReducer(
   action: AdaptiveAction
 ): AdaptiveLayoutState {
   switch (action.type) {
+    case "SET_ANALYZING":
+      return {
+        ...state,
+        isAnalyzing: action.value,
+      };
+
     case "APPLY_CONFIG": {
       const validated = validateAdaptiveLayout(action.config);
       const nextHistory =
@@ -99,6 +123,7 @@ function adaptiveReducer(
                 modeLabel: validated.modeLabel,
                 timestamp: `Today, ${formatNowTime()}`,
                 reason: validated.reason,
+                source: action.source,
               },
               ...state.sessionHistory,
             ].slice(0, 8)
@@ -115,6 +140,10 @@ function adaptiveReducer(
         matchedKeywords: action.matchedKeywords,
         classificationStatus: action.intent ? "matched" : "idle",
         feedbackMessage: action.feedbackMessage,
+        analysisSource: action.source,
+        aiModel: action.model ?? null,
+        fallbackNotice: action.fallbackNotice ?? null,
+        isAnalyzing: false,
         widgets: validated.widgets,
         sessionHistory: nextHistory,
       };
@@ -127,6 +156,10 @@ function adaptiveReducer(
         classificationStatus: action.status,
         matchedKeywords: [],
         feedbackMessage: action.message,
+        analysisSource: action.source ?? null,
+        aiModel: null,
+        fallbackNotice: action.fallbackNotice ?? null,
+        isAnalyzing: false,
       };
 
     case "SET_WIDGET_VISIBILITY":
@@ -184,6 +217,10 @@ function adaptiveReducer(
         matchedKeywords: [],
         classificationStatus: "idle",
         feedbackMessage: null,
+        analysisSource: null,
+        aiModel: null,
+        fallbackNotice: null,
+        isAnalyzing: false,
         widgets: defaultLayout.widgets,
         resetCount: state.resetCount + 1,
       };
@@ -195,9 +232,12 @@ function adaptiveReducer(
 }
 
 interface AdaptiveLayoutContextValue extends AdaptiveLayoutState {
-  applyIntent: (rawIntent: string) => IntentClassificationResult;
+  applyIntent: (rawIntent: string) => Promise<void>;
   applyModePreset: (mode: WorkspaceMode, customIntent?: string) => void;
-  applyLayoutConfig: (config: AdaptiveLayoutConfig) => void;
+  applyLayoutConfig: (
+    config: AdaptiveLayoutConfig,
+    source?: IntentAnalysisSource
+  ) => void;
   setWidgetVisibility: (id: WidgetId, visible: boolean) => void;
   setWidgetSize: (id: WidgetId, size: WidgetSize) => void;
   moveWidget: (id: WidgetId, direction: "up" | "down") => void;
@@ -218,49 +258,166 @@ export function AdaptiveLayoutProvider({
     undefined,
     createInitialState
   );
+  const inFlightRef = React.useRef(false);
 
-  const applyIntent = React.useCallback(
-    (rawIntent: string): IntentClassificationResult => {
-      const result = classifyWorkspaceIntent(rawIntent);
-
-      if (result.status === "empty") {
-        dispatch({
-          type: "SET_INTENT_FEEDBACK",
-          status: "empty",
-          intent: null,
-          message: result.explanation,
-        });
-        return result;
-      }
+  const runLocalFallback = React.useCallback(
+    (trimmedIntent: string, fallbackNotice: string) => {
+      const result = classifyWorkspaceIntent(trimmedIntent);
 
       if (result.status === "unknown") {
         dispatch({
           type: "SET_INTENT_FEEDBACK",
           status: "unknown",
-          intent: rawIntent.trim(),
+          intent: trimmedIntent,
           message: result.explanation,
+          source: "fallback",
+          fallbackNotice,
         });
-        return result;
+        return;
       }
 
       if (result.mode === "default") {
         dispatch({ type: "RESET_TO_DEFAULT" });
-        return result;
+        return;
       }
 
       const preset = getPresetLayout(result.mode);
       dispatch({
         type: "APPLY_CONFIG",
         config: preset,
-        intent: rawIntent.trim(),
+        intent: trimmedIntent,
         matchedKeywords: result.matchedKeywords,
         feedbackMessage: result.explanation,
+        source: "fallback",
+        fallbackNotice,
         recordHistory: true,
       });
-
-      return result;
     },
     []
+  );
+
+  const applyIntent = React.useCallback(
+    async (rawIntent: string): Promise<void> => {
+      if (inFlightRef.current) return;
+
+      const trimmed = rawIntent.trim();
+      if (!trimmed) {
+        dispatch({
+          type: "SET_INTENT_FEEDBACK",
+          status: "empty",
+          intent: null,
+          message:
+            "Enter an objective or choose one of the suggested intents to adapt the workspace.",
+        });
+        return;
+      }
+
+      if (trimmed.length > MAX_INTENT_LENGTH) {
+        dispatch({
+          type: "SET_INTENT_FEEDBACK",
+          status: "error",
+          intent: trimmed.slice(0, MAX_INTENT_LENGTH),
+          message: `Objective must be ${MAX_INTENT_LENGTH} characters or fewer.`,
+        });
+        return;
+      }
+
+      inFlightRef.current = true;
+      dispatch({ type: "SET_ANALYZING", value: true });
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(
+        () => controller.abort(),
+        CLIENT_REQUEST_TIMEOUT_MS
+      );
+
+      try {
+        const response = await fetch("/api/intent/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ intent: trimmed }),
+          signal: controller.signal,
+        });
+
+        let data: AnalyzeIntentResponse | null = null;
+        try {
+          data = (await response.json()) as AnalyzeIntentResponse;
+        } catch {
+          data = null;
+        }
+
+        if (response.status >= 400 && response.status < 500 && data?.error) {
+          dispatch({
+            type: "SET_INTENT_FEEDBACK",
+            status: "error",
+            intent: trimmed,
+            message: data.error,
+          });
+          return;
+        }
+
+        if (!response.ok || !data) {
+          runLocalFallback(
+            trimmed,
+            "Backend request failed — used local keyword fallback."
+          );
+          return;
+        }
+
+        if (data.ok && data.layout) {
+          const validatedLayout = validateAdaptiveLayout(data.layout);
+          dispatch({
+            type: "APPLY_CONFIG",
+            config: validatedLayout,
+            intent: trimmed,
+            matchedKeywords: data.matchedKeywords ?? [],
+            feedbackMessage: data.explanation ?? validatedLayout.reason,
+            source: data.source,
+            model: data.model ?? null,
+            fallbackNotice:
+              data.source === "fallback"
+                ? (data.fallbackReason ?? "Used local keyword fallback.")
+                : null,
+            recordHistory: true,
+          });
+          return;
+        }
+
+        if (data.classificationStatus === "unknown") {
+          dispatch({
+            type: "SET_INTENT_FEEDBACK",
+            status: "unknown",
+            intent: trimmed,
+            message:
+              data.explanation ??
+              'No matching workspace mode found. Try keywords like "failed transactions", "revenue growth", or "system alerts".',
+            source: data.source,
+            fallbackNotice: data.fallbackReason ?? null,
+          });
+          return;
+        }
+
+        runLocalFallback(
+          trimmed,
+          data.fallbackReason ??
+            "AI response could not be applied — used local keyword fallback."
+        );
+      } catch (err) {
+        const isClientTimeout =
+          err instanceof Error && err.name === "AbortError";
+        runLocalFallback(
+          trimmed,
+          isClientTimeout
+            ? "Request timed out after 35s — used local keyword fallback."
+            : "Could not reach /api/intent/analyze — used local keyword fallback."
+        );
+      } finally {
+        window.clearTimeout(timeoutId);
+        inFlightRef.current = false;
+        dispatch({ type: "SET_ANALYZING", value: false });
+      }
+    },
+    [runLocalFallback]
   );
 
   const applyModePreset = React.useCallback(
@@ -276,6 +433,7 @@ export function AdaptiveLayoutProvider({
         intent: customIntent ?? preset.title,
         matchedKeywords: [mode],
         feedbackMessage: preset.reason,
+        source: "preset",
         recordHistory: Boolean(customIntent),
       });
     },
@@ -283,13 +441,17 @@ export function AdaptiveLayoutProvider({
   );
 
   const applyLayoutConfig = React.useCallback(
-    (config: AdaptiveLayoutConfig) => {
+    (
+      config: AdaptiveLayoutConfig,
+      source: IntentAnalysisSource = "preset"
+    ) => {
       dispatch({
         type: "APPLY_CONFIG",
         config,
         intent: config.title,
         matchedKeywords: [],
         feedbackMessage: config.reason,
+        source,
         recordHistory: false,
       });
     },

@@ -78,8 +78,23 @@ export function WorkspaceHistoryView() {
                 <CardHeader>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="default">{item.modeLabel}</Badge>
+                        <Badge
+                          variant={
+                            item.source === "gemini"
+                              ? "success"
+                              : item.source === "fallback"
+                                ? "warning"
+                                : "secondary"
+                          }
+                        >
+                          {item.source === "gemini"
+                            ? "Gemini AI"
+                            : item.source === "fallback"
+                              ? "Fallback"
+                              : "Preset"}
+                        </Badge>
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {item.timestamp}
                         </span>
