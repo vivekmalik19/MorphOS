@@ -16,6 +16,7 @@ import type {
 export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_TIMEOUT_MS = 30_000;
+const GEMINI_MAX_OUTPUT_TOKENS = 2048;
 const FAILOVER_BACKOFF_MS = 400;
 const MIN_FAILOVER_REMAINING_MS = 5_000;
 const MODEL_CAPABILITY_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -166,7 +167,7 @@ function isWidgetSize(value: unknown): value is WidgetSize {
 }
 
 export function validateGeminiRawResponse(raw: unknown): AdaptiveLayoutConfig {
-  if (!raw || typeof raw !== "object") {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("AI response was not a JSON object.");
   }
 
@@ -174,6 +175,24 @@ export function validateGeminiRawResponse(raw: unknown): AdaptiveLayoutConfig {
 
   if (!isWorkspaceMode(record.workspaceMode)) {
     throw new Error("AI response contained an invalid workspaceMode.");
+  }
+
+  if (
+    typeof record.dashboardTitle !== "string" ||
+    !record.dashboardTitle.trim()
+  ) {
+    throw new Error("AI response missed required dashboardTitle.");
+  }
+
+  if (
+    typeof record.dashboardDescription !== "string" ||
+    !record.dashboardDescription.trim()
+  ) {
+    throw new Error("AI response missed required dashboardDescription.");
+  }
+
+  if (typeof record.explanation !== "string" || !record.explanation.trim()) {
+    throw new Error("AI response missed required explanation.");
   }
 
   if (!Array.isArray(record.widgets) || record.widgets.length === 0) {
@@ -186,23 +205,25 @@ export function validateGeminiRawResponse(raw: unknown): AdaptiveLayoutConfig {
 
   for (let i = 0; i < record.widgets.length; i++) {
     const item = record.widgets[i];
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
 
     const w = item as Record<string, unknown>;
     if (typeof w.id !== "string" || !isValidWidgetId(w.id) || seen.has(w.id)) {
       continue;
     }
+
+    if (
+      typeof w.visible !== "boolean" ||
+      typeof w.priority !== "number" ||
+      !Number.isFinite(w.priority) ||
+      !isWidgetSize(w.size)
+    ) {
+      continue;
+    }
+
     seen.add(w.id);
 
-    const requestedSize: WidgetSize = isWidgetSize(w.size)
-      ? w.size
-      : WIDGET_REGISTRY[w.id].defaultSize;
-
-    const priority =
-      typeof w.priority === "number" && Number.isFinite(w.priority)
-        ? Math.max(1, Math.round(w.priority))
-        : parsedWidgets.length + 1;
-
+    const priority = Math.max(1, Math.round(w.priority));
     const focusFilter =
       typeof w.focusFilter === "string" && VALID_FOCUS_FILTERS.has(w.focusFilter)
         ? w.focusFilter
@@ -210,9 +231,9 @@ export function validateGeminiRawResponse(raw: unknown): AdaptiveLayoutConfig {
 
     parsedWidgets.push({
       id: w.id,
-      visible: typeof w.visible === "boolean" ? w.visible : true,
+      visible: w.visible,
       priority,
-      size: resolveSupportedSize(w.id, requestedSize),
+      size: resolveSupportedSize(w.id, w.size),
       focusFilter,
     });
   }
@@ -257,11 +278,17 @@ export type GeminiErrorCode =
 
 export class GeminiUnavailableError extends Error {
   readonly code: GeminiErrorCode;
+  readonly diagnosticDetail?: string;
 
-  constructor(code: GeminiErrorCode, message: string) {
+  constructor(
+    code: GeminiErrorCode,
+    message: string,
+    diagnosticDetail?: string
+  ) {
     super(message);
     this.name = "GeminiUnavailableError";
     this.code = code;
+    this.diagnosticDetail = diagnosticDetail;
   }
 }
 
@@ -270,6 +297,7 @@ interface ClassifiedAttemptError {
   message: string;
   failoverEligible: boolean;
   status?: number;
+  diagnosticDetail?: string;
 }
 
 function getErrorStatus(err: unknown): number | undefined {
@@ -315,6 +343,7 @@ function classifyAttemptError(err: unknown): ClassifiedAttemptError {
       code: err.code,
       message: err.message,
       failoverEligible: false,
+      diagnosticDetail: err.diagnosticDetail,
     };
   }
 
@@ -469,6 +498,132 @@ async function verifyModelSupportsGenerateContent(
   }
 }
 
+export interface GeminiResponseLike {
+  text?: string;
+  candidates?: Array<{
+    finishReason?: string;
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+      }>;
+    };
+  }>;
+}
+
+function extractTextAndFinishReason(response: GeminiResponseLike): {
+  rawText: string;
+  finishReason?: string;
+} {
+  const candidate = response.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+
+  if (typeof response.text === "string" && response.text.trim()) {
+    return { rawText: response.text.trim(), finishReason };
+  }
+
+  const parts = candidate?.content?.parts;
+  if (Array.isArray(parts)) {
+    const joined = parts
+      .filter((p) => typeof p.text === "string" && !p.thought)
+      .map((p) => p.text as string)
+      .join("")
+      .trim();
+    if (joined) {
+      return { rawText: joined, finishReason };
+    }
+  }
+
+  return { rawText: "", finishReason };
+}
+
+export function parseJsonTextSafely(
+  rawText: string,
+  finishReason?: string
+): unknown {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new GeminiUnavailableError(
+      "invalid_response",
+      "Gemini returned an empty response.",
+      finishReason ? `empty_response_${finishReason}` : "empty_response"
+    );
+  }
+
+  const candidates: string[] = [trimmed];
+
+  // 1. Full markdown code fence wrapper: ```json ... ``` or ``` ... ```
+  const fullFenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fullFenceMatch?.[1]) {
+    candidates.push(fullFenceMatch[1].trim());
+  }
+
+  // 2. Embedded fenced JSON block
+  const embeddedFenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (embeddedFenceMatch?.[1]) {
+    candidates.push(embeddedFenceMatch[1].trim());
+  }
+
+  // 3. Outermost JSON object bounds if surrounded by non-JSON prose
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1).trim());
+  }
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try next safe extraction candidate
+    }
+  }
+
+  if (finishReason === "MAX_TOKENS") {
+    throw new GeminiUnavailableError(
+      "invalid_response",
+      "Gemini response was truncated before completing JSON.",
+      "truncated_max_tokens"
+    );
+  }
+
+  throw new GeminiUnavailableError(
+    "invalid_response",
+    "Gemini returned malformed JSON.",
+    finishReason ? `malformed_json_${finishReason}` : "malformed_json"
+  );
+}
+
+export function parseAndValidateGeminiResponse(
+  response: GeminiResponseLike
+): AdaptiveLayoutConfig {
+  const { rawText, finishReason } = extractTextAndFinishReason(response);
+  if (!rawText) {
+    throw new GeminiUnavailableError(
+      "invalid_response",
+      "Gemini returned an empty response.",
+      finishReason ? `empty_response_${finishReason}` : "empty_response"
+    );
+  }
+
+  const parsedJson = parseJsonTextSafely(rawText, finishReason);
+
+  try {
+    return validateGeminiRawResponse(parsedJson);
+  } catch (validationErr) {
+    const msg =
+      validationErr instanceof Error
+        ? validationErr.message
+        : "AI layout validation failed.";
+    throw new GeminiUnavailableError(
+      "invalid_response",
+      msg,
+      "schema_validation_failed"
+    );
+  }
+}
+
 async function executeModelCall(
   ai: GoogleGenAI,
   model: string,
@@ -484,39 +639,13 @@ async function executeModelCall(
       },
       systemInstruction: buildSystemInstruction(),
       temperature: 0.2,
-      maxOutputTokens: 1024,
+      maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
       responseMimeType: "application/json",
       responseSchema: RESPONSE_SCHEMA,
     },
   });
 
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new GeminiUnavailableError(
-      "invalid_response",
-      "Gemini returned an empty response."
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawText);
-  } catch {
-    throw new GeminiUnavailableError(
-      "invalid_response",
-      "Gemini returned malformed JSON."
-    );
-  }
-
-  try {
-    return validateGeminiRawResponse(parsedJson);
-  } catch (validationErr) {
-    const msg =
-      validationErr instanceof Error
-        ? validationErr.message
-        : "AI layout validation failed.";
-    throw new GeminiUnavailableError("invalid_response", msg);
-  }
+  return parseAndValidateGeminiResponse(response as GeminiResponseLike);
 }
 
 export async function analyzeIntentWithGemini(intent: string): Promise<{
@@ -572,7 +701,7 @@ export async function analyzeIntentWithGemini(intent: string): Promise<{
     const classified = classifyAttemptError(primaryErr);
 
     console.warn(
-      `[MorphOS/intent] Model attempt failed | model=${primaryModel} | role=primary | category=${classified.code}${classified.status ? ` | status=${classified.status}` : ""} | durationMs=${primaryDurationMs}`
+      `[MorphOS/intent] Model attempt failed | model=${primaryModel} | role=primary | category=${classified.code}${classified.diagnosticDetail ? ` | detail=${classified.diagnosticDetail}` : ""}${classified.status ? ` | status=${classified.status}` : ""} | durationMs=${primaryDurationMs}`
     );
 
     if (!classified.failoverEligible || !secondaryModel) {
@@ -641,7 +770,7 @@ export async function analyzeIntentWithGemini(intent: string): Promise<{
       const secondaryClassified = classifyAttemptError(secondaryErr);
 
       console.warn(
-        `[MorphOS/intent] Model attempt failed | model=${secondaryModel} | role=secondary | category=${secondaryClassified.code}${secondaryClassified.status ? ` | status=${secondaryClassified.status}` : ""} | attemptDurationMs=${secondaryDurationMs} | totalDurationMs=${totalDurationMs}`
+        `[MorphOS/intent] Model attempt failed | model=${secondaryModel} | role=secondary | category=${secondaryClassified.code}${secondaryClassified.diagnosticDetail ? ` | detail=${secondaryClassified.diagnosticDetail}` : ""}${secondaryClassified.status ? ` | status=${secondaryClassified.status}` : ""} | attemptDurationMs=${secondaryDurationMs} | totalDurationMs=${totalDurationMs}`
       );
 
       throw new GeminiUnavailableError(

@@ -125,7 +125,9 @@ export async function POST(request: Request) {
   } catch (err) {
     if (err instanceof GeminiUnavailableError) {
       // Log sanitized diagnostic server-side without exposing secrets
-      console.warn(`[MorphOS/intent] Falling back (${err.code}): ${err.message}`);
+      console.warn(
+        `[MorphOS/intent] Falling back (${err.code}${err.diagnosticDetail ? `:${err.diagnosticDetail}` : ""}): ${err.message}`
+      );
 
       const safeReasonMap: Record<GeminiUnavailableError["code"], string> = {
         missing_key:
