@@ -7,6 +7,12 @@ import {
   resolveSupportedSize,
   validateAdaptiveLayout,
 } from "@/lib/adaptive/widget-registry";
+import {
+  MAX_HISTORY_ENTRIES,
+  type PersistedWorkspaceV1,
+  loadPersistedWorkspace,
+  savePersistedWorkspace,
+} from "@/lib/persistence/workspace-storage";
 import type {
   AdaptiveLayoutConfig,
   AdaptiveWidgetState,
@@ -22,6 +28,7 @@ const MAX_INTENT_LENGTH = 500;
 const CLIENT_REQUEST_TIMEOUT_MS = 35_000;
 
 interface AdaptiveLayoutState {
+  isHydrated: boolean;
   activeMode: WorkspaceMode;
   modeLabel: string;
   dashboardTitle: string;
@@ -41,6 +48,10 @@ interface AdaptiveLayoutState {
 }
 
 type AdaptiveAction =
+  | {
+      type: "HYDRATE_FROM_STORAGE";
+      persisted: PersistedWorkspaceV1 | null;
+    }
   | { type: "SET_ANALYZING"; value: boolean }
   | {
       type: "APPLY_CONFIG";
@@ -54,6 +65,10 @@ type AdaptiveAction =
       recordHistory?: boolean;
     }
   | {
+      type: "RESTORE_HISTORY_ENTRY";
+      item: SessionHistoryItem;
+    }
+  | {
       type: "SET_INTENT_FEEDBACK";
       status: "empty" | "unknown" | "error";
       intent: string | null;
@@ -64,11 +79,13 @@ type AdaptiveAction =
   | { type: "SET_WIDGET_VISIBILITY"; id: WidgetId; visible: boolean }
   | { type: "SET_WIDGET_SIZE"; id: WidgetId; size: WidgetSize }
   | { type: "MOVE_WIDGET"; id: WidgetId; direction: "up" | "down" }
+  | { type: "CLEAR_HISTORY" }
   | { type: "RESET_TO_DEFAULT" };
 
 function createInitialState(): AdaptiveLayoutState {
   const defaultLayout = getPresetLayout("default");
   return {
+    isHydrated: false,
     activeMode: defaultLayout.mode,
     modeLabel: defaultLayout.modeLabel,
     dashboardTitle: defaultLayout.title,
@@ -100,11 +117,45 @@ function formatNowTime(): string {
   }
 }
 
+function buildPersistableSnapshot(
+  payload: Omit<PersistedWorkspaceV1, "version" | "updatedAt">
+): string {
+  return JSON.stringify(payload);
+}
+
 function adaptiveReducer(
   state: AdaptiveLayoutState,
   action: AdaptiveAction
 ): AdaptiveLayoutState {
   switch (action.type) {
+    case "HYDRATE_FROM_STORAGE": {
+      if (!action.persisted) {
+        return {
+          ...state,
+          isHydrated: true,
+        };
+      }
+      const p = action.persisted;
+      return {
+        ...state,
+        isHydrated: true,
+        activeMode: p.activeMode,
+        modeLabel: p.modeLabel,
+        dashboardTitle: p.dashboardTitle,
+        dashboardDescription: p.dashboardDescription,
+        adaptationReason: p.adaptationReason,
+        activeIntent: p.activeIntent,
+        matchedKeywords: p.matchedKeywords,
+        classificationStatus: p.activeIntent ? "matched" : "idle",
+        feedbackMessage: p.activeIntent ? p.adaptationReason : null,
+        analysisSource: p.analysisSource,
+        aiModel: p.aiModel,
+        fallbackNotice: p.fallbackNotice,
+        widgets: p.widgets,
+        sessionHistory: p.history,
+      };
+    }
+
     case "SET_ANALYZING":
       return {
         ...state,
@@ -124,9 +175,11 @@ function adaptiveReducer(
                 timestamp: `Today, ${formatNowTime()}`,
                 reason: validated.reason,
                 source: action.source,
+                model: action.model ?? null,
+                layout: validated,
               },
               ...state.sessionHistory,
-            ].slice(0, 8)
+            ].slice(0, MAX_HISTORY_ENTRIES)
           : state.sessionHistory;
 
       return {
@@ -146,6 +199,30 @@ function adaptiveReducer(
         isAnalyzing: false,
         widgets: validated.widgets,
         sessionHistory: nextHistory,
+      };
+    }
+
+    case "RESTORE_HISTORY_ENTRY": {
+      const item = action.item;
+      const baseConfig = item.layout ?? getPresetLayout(item.mode);
+      const validated = validateAdaptiveLayout(baseConfig);
+
+      return {
+        ...state,
+        activeMode: validated.mode,
+        modeLabel: validated.modeLabel,
+        dashboardTitle: validated.title,
+        dashboardDescription: validated.description,
+        adaptationReason: item.reason || validated.reason,
+        activeIntent: item.intent,
+        matchedKeywords: [],
+        classificationStatus: "matched",
+        feedbackMessage: item.reason || validated.reason,
+        analysisSource: item.source,
+        aiModel: item.model ?? null,
+        fallbackNotice: null,
+        isAnalyzing: false,
+        widgets: validated.widgets,
       };
     }
 
@@ -204,6 +281,12 @@ function adaptiveReducer(
       };
     }
 
+    case "CLEAR_HISTORY":
+      return {
+        ...state,
+        sessionHistory: [],
+      };
+
     case "RESET_TO_DEFAULT": {
       const defaultLayout = getPresetLayout("default");
       return {
@@ -238,6 +321,8 @@ interface AdaptiveLayoutContextValue extends AdaptiveLayoutState {
     config: AdaptiveLayoutConfig,
     source?: IntentAnalysisSource
   ) => void;
+  restoreHistoryEntry: (item: SessionHistoryItem) => void;
+  clearHistory: () => void;
   setWidgetVisibility: (id: WidgetId, visible: boolean) => void;
   setWidgetSize: (id: WidgetId, size: WidgetSize) => void;
   moveWidget: (id: WidgetId, direction: "up" | "down") => void;
@@ -259,6 +344,76 @@ export function AdaptiveLayoutProvider({
     createInitialState
   );
   const inFlightRef = React.useRef(false);
+  const hasRestoredRef = React.useRef(false);
+  const lastSavedSnapshotRef = React.useRef<string>("");
+
+  // Restore persisted workspace once after client mount so SSR matches initial render
+  React.useEffect(() => {
+    const persisted = loadPersistedWorkspace();
+    if (persisted) {
+      lastSavedSnapshotRef.current = buildPersistableSnapshot({
+        activeMode: persisted.activeMode,
+        modeLabel: persisted.modeLabel,
+        dashboardTitle: persisted.dashboardTitle,
+        dashboardDescription: persisted.dashboardDescription,
+        adaptationReason: persisted.adaptationReason,
+        activeIntent: persisted.activeIntent,
+        matchedKeywords: persisted.matchedKeywords,
+        analysisSource: persisted.analysisSource,
+        aiModel: persisted.aiModel,
+        fallbackNotice: persisted.fallbackNotice,
+        widgets: persisted.widgets,
+        history: persisted.history,
+      });
+    }
+    hasRestoredRef.current = true;
+    dispatch({ type: "HYDRATE_FROM_STORAGE", persisted });
+  }, []);
+
+  // Persist workspace state after restoration completes, skipping redundant writes
+  React.useEffect(() => {
+    if (!hasRestoredRef.current || !state.isHydrated || state.isAnalyzing) {
+      return;
+    }
+
+    const payload: Omit<PersistedWorkspaceV1, "version" | "updatedAt"> = {
+      activeMode: state.activeMode,
+      modeLabel: state.modeLabel,
+      dashboardTitle: state.dashboardTitle,
+      dashboardDescription: state.dashboardDescription,
+      adaptationReason: state.adaptationReason,
+      activeIntent: state.activeIntent,
+      matchedKeywords: state.matchedKeywords,
+      analysisSource: state.analysisSource,
+      aiModel: state.aiModel,
+      fallbackNotice: state.fallbackNotice,
+      widgets: state.widgets,
+      history: state.sessionHistory,
+    };
+
+    const snapshot = buildPersistableSnapshot(payload);
+    if (snapshot === lastSavedSnapshotRef.current) {
+      return;
+    }
+
+    lastSavedSnapshotRef.current = snapshot;
+    savePersistedWorkspace(payload);
+  }, [
+    state.isHydrated,
+    state.isAnalyzing,
+    state.activeMode,
+    state.modeLabel,
+    state.dashboardTitle,
+    state.dashboardDescription,
+    state.adaptationReason,
+    state.activeIntent,
+    state.matchedKeywords,
+    state.analysisSource,
+    state.aiModel,
+    state.fallbackNotice,
+    state.widgets,
+    state.sessionHistory,
+  ]);
 
   const runLocalFallback = React.useCallback(
     (trimmedIntent: string, fallbackNotice: string) => {
@@ -458,6 +613,14 @@ export function AdaptiveLayoutProvider({
     []
   );
 
+  const restoreHistoryEntry = React.useCallback((item: SessionHistoryItem) => {
+    dispatch({ type: "RESTORE_HISTORY_ENTRY", item });
+  }, []);
+
+  const clearHistory = React.useCallback(() => {
+    dispatch({ type: "CLEAR_HISTORY" });
+  }, []);
+
   const setWidgetVisibility = React.useCallback(
     (id: WidgetId, visible: boolean) => {
       dispatch({ type: "SET_WIDGET_VISIBILITY", id, visible });
@@ -489,6 +652,8 @@ export function AdaptiveLayoutProvider({
       applyIntent,
       applyModePreset,
       applyLayoutConfig,
+      restoreHistoryEntry,
+      clearHistory,
       setWidgetVisibility,
       setWidgetSize,
       moveWidget,
@@ -499,6 +664,8 @@ export function AdaptiveLayoutProvider({
       applyIntent,
       applyModePreset,
       applyLayoutConfig,
+      restoreHistoryEntry,
+      clearHistory,
       setWidgetVisibility,
       setWidgetSize,
       moveWidget,

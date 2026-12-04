@@ -3,7 +3,7 @@
 import * as React from "react";
 import { motion } from "framer-motion";
 import { useTheme } from "next-themes";
-import { Monitor, Moon, Sun } from "lucide-react";
+import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -14,24 +14,52 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  DEFAULT_WORKSPACE_PREFERENCES,
+  clearPersistedPreferences,
+  loadPersistedPreferences,
+  savePersistedPreferences,
+} from "@/lib/persistence/workspace-storage";
 import { useIsClient } from "@/lib/use-is-client";
 import { cn } from "@/lib/utils";
+import type { WorkspacePreferences } from "@/types/adaptive";
 
 export function SettingsView() {
   const { theme, setTheme } = useTheme();
   const mounted = useIsClient();
 
-  const [adaptivePreview, setAdaptivePreview] = React.useState(true);
-  const [compactTables, setCompactTables] = React.useState(false);
-  const [criticalAlerts, setCriticalAlerts] = React.useState(true);
-  const [digestEmails, setDigestEmails] = React.useState(true);
-  const [workspaceName, setWorkspaceName] = React.useState("MorphOS Core Ops");
-  const [savedNotice, setSavedNotice] = React.useState(false);
+  const persistedPrefs = React.useMemo(
+    () => (mounted ? loadPersistedPreferences() : null),
+    [mounted]
+  );
+
+  const [prefsOverride, setPrefsOverride] =
+    React.useState<WorkspacePreferences | null>(null);
+  const [savedNotice, setSavedNotice] = React.useState<string>("");
+
+  const prefs = prefsOverride ?? persistedPrefs ?? DEFAULT_WORKSPACE_PREFERENCES;
+
+  const updatePref = <K extends keyof WorkspacePreferences>(
+    key: K,
+    value: WorkspacePreferences[K]
+  ) => {
+    const next: WorkspacePreferences = { ...prefs, [key]: value };
+    setPrefsOverride(next);
+    savePersistedPreferences(next);
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2500);
+    savePersistedPreferences(prefs);
+    setSavedNotice("Preferences saved locally in this browser.");
+    window.setTimeout(() => setSavedNotice(""), 2500);
+  };
+
+  const handleClearPreferences = () => {
+    clearPersistedPreferences();
+    setPrefsOverride(DEFAULT_WORKSPACE_PREFERENCES);
+    setSavedNotice("Saved preferences cleared and restored to defaults.");
+    window.setTimeout(() => setSavedNotice(""), 2500);
   };
 
   const themeOptions = [
@@ -110,7 +138,7 @@ export function SettingsView() {
           <div>
             <CardTitle>Adaptive Workspace &amp; Alerts</CardTitle>
             <CardDescription className="mt-1">
-              Control UI behavior and operational alert delivery
+              Control UI behavior and operational alert delivery. Preferences are saved locally in your browser.
             </CardDescription>
           </div>
         </CardHeader>
@@ -125,8 +153,10 @@ export function SettingsView() {
               </div>
             </div>
             <Switch
-              checked={adaptivePreview}
-              onCheckedChange={setAdaptivePreview}
+              checked={prefs.adaptivePreview}
+              onCheckedChange={(checked) =>
+                updatePref("adaptivePreview", checked)
+              }
             />
           </div>
 
@@ -140,8 +170,8 @@ export function SettingsView() {
               </div>
             </div>
             <Switch
-              checked={compactTables}
-              onCheckedChange={setCompactTables}
+              checked={prefs.compactTables}
+              onCheckedChange={(checked) => updatePref("compactTables", checked)}
             />
           </div>
 
@@ -155,8 +185,10 @@ export function SettingsView() {
               </div>
             </div>
             <Switch
-              checked={criticalAlerts}
-              onCheckedChange={setCriticalAlerts}
+              checked={prefs.criticalAlerts}
+              onCheckedChange={(checked) =>
+                updatePref("criticalAlerts", checked)
+              }
             />
           </div>
 
@@ -170,8 +202,8 @@ export function SettingsView() {
               </div>
             </div>
             <Switch
-              checked={digestEmails}
-              onCheckedChange={setDigestEmails}
+              checked={prefs.digestEmails}
+              onCheckedChange={(checked) => updatePref("digestEmails", checked)}
             />
           </div>
         </CardContent>
@@ -183,7 +215,7 @@ export function SettingsView() {
           <div>
             <CardTitle>Workspace Profile</CardTitle>
             <CardDescription className="mt-1">
-              Local workspace metadata (no backend persistence yet)
+              Workspace layout, history, and preferences are saved locally in this browser.
             </CardDescription>
           </div>
         </CardHeader>
@@ -199,8 +231,8 @@ export function SettingsView() {
                 </label>
                 <Input
                   id="workspace-name"
-                  value={workspaceName}
-                  onChange={(e) => setWorkspaceName(e.target.value)}
+                  value={prefs.workspaceName}
+                  onChange={(e) => updatePref("workspaceName", e.target.value)}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -218,13 +250,24 @@ export function SettingsView() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span className="text-xs text-emerald-600 dark:text-emerald-400">
-                {savedNotice ? "Preferences updated for this session." : ""}
+                {savedNotice}
               </span>
-              <Button type="submit" size="sm">
-                Save Changes
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleClearPreferences}
+                >
+                  <RotateCcw className="size-3.5" />
+                  Clear Saved Preferences
+                </Button>
+                <Button type="submit" size="sm">
+                  Save Changes
+                </Button>
+              </div>
             </div>
           </form>
         </CardContent>

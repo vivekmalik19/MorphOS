@@ -89,4 +89,14 @@ export interface SessionHistoryItem {
   timestamp: string;
   reason: string;
   source: IntentAnalysisSource;
+  model?: string | null;
+  layout?: AdaptiveLayoutConfig;
+}
+
+export interface WorkspacePreferences {
+  adaptivePreview: boolean;
+  compactTables: boolean;
+  criticalAlerts: boolean;
+  digestEmails: boolean;
+  workspaceName: string;
 }

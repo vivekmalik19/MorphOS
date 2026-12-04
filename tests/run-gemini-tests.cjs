@@ -75,3 +75,4 @@ require.extensions[".ts"] = function (mod, filename) {
 };
 
 require("./gemini-intent.test.ts");
+require("./workspace-storage.test.ts");

@@ -116,7 +116,7 @@ export function AdaptiveWidgetGrid() {
 
   return (
     <div className="grid grid-cols-1 gap-5 md:grid-cols-6 xl:grid-cols-12">
-      <AnimatePresence mode="popLayout">
+      <AnimatePresence initial={false} mode="popLayout">
         {visibleWidgets.map((widget) => (
           <motion.div
             key={widget.id}

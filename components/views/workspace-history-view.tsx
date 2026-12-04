@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { ArrowUpRight, Clock, Layers, Sparkles } from "lucide-react";
+import { ArrowUpRight, Clock, Layers, Sparkles, Trash2 } from "lucide-react";
 import { useAdaptiveLayout } from "@/components/providers/adaptive-layout-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { WORKSPACE_HISTORY } from "@/data/mock-data";
-import type { WorkspaceMode } from "@/types/adaptive";
+import type { SessionHistoryItem, WorkspaceMode } from "@/types/adaptive";
 
 function mapModeToPreset(modeLabel: string): WorkspaceMode {
   const lower = modeLabel.toLowerCase();
@@ -34,7 +34,18 @@ function mapModeToPreset(modeLabel: string): WorkspaceMode {
 
 export function WorkspaceHistoryView() {
   const router = useRouter();
-  const { sessionHistory, applyModePreset, activeMode } = useAdaptiveLayout();
+  const {
+    sessionHistory,
+    applyModePreset,
+    restoreHistoryEntry,
+    clearHistory,
+    activeMode,
+  } = useAdaptiveLayout();
+
+  const handleRestoreHistoryItem = (item: SessionHistoryItem) => {
+    restoreHistoryEntry(item);
+    router.push("/");
+  };
 
   const handleApplyAndOpen = (mode: WorkspaceMode, intent: string) => {
     applyModePreset(mode, intent);
@@ -69,8 +80,20 @@ export function WorkspaceHistoryView() {
 
       {sessionHistory.length > 0 && (
         <div className="flex flex-col gap-3">
-          <div className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-            Current Session Intents
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+              Saved Intent History
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={clearHistory}
+              className="gap-1.5 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="size-3" />
+              Clear Workspace History
+            </Button>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {sessionHistory.map((item) => (
@@ -112,9 +135,9 @@ export function WorkspaceHistoryView() {
                   <Button
                     variant={activeMode === item.mode ? "secondary" : "outline"}
                     size="sm"
-                    onClick={() => handleApplyAndOpen(item.mode, item.intent)}
+                    onClick={() => handleRestoreHistoryItem(item)}
                   >
-                    Apply &amp; Open Overview
+                    Restore &amp; Open Overview
                     <ArrowUpRight className="size-3.5" />
                   </Button>
                 </CardContent>
